@@ -21,7 +21,7 @@ def test_basic_functions():
 
     # Find first SEDAN image
     dataset_path = Path("data/raw_dataset")
-    sedan_images = list(dataset_path.glob("SEDAN_*.png"))
+    sedan_images = list(dataset_path.glob("SEDAN/SEDAN_*.png"))
 
     if not sedan_images:
         print("ERROR: No SEDAN images found in dataset!")
@@ -33,32 +33,32 @@ def test_basic_functions():
     # Test load_image
     print("\n1. Testing load_image()...")
     image = load_image(test_image_path)
-    print(f"   ✓ Loaded image shape: {image.shape}")
-    print(f"   ✓ Data type: {image.dtype}")
-    print(f"   ✓ Value range: [{image.min()}, {image.max()}]")
+    print(f"   [PASS]Loaded image shape: {image.shape}")
+    print(f"   [PASS]Data type: {image.dtype}")
+    print(f"   [PASS]Value range: [{image.min()}, {image.max()}]")
 
     # Test resize_image
     print("\n2. Testing resize_image()...")
     resized = resize_image(image)
-    print(f"   ✓ Resized shape: {resized.shape}")
+    print(f"   [PASS]Resized shape: {resized.shape}")
     assert resized.shape == (100, 100, 3), f"Expected (100, 100, 3), got {resized.shape}"
 
     # Test normalize_image
     print("\n3. Testing normalize_image()...")
     normalized = normalize_image(resized)
-    print(f"   ✓ Normalized shape: {normalized.shape}")
-    print(f"   ✓ Data type: {normalized.dtype}")
-    print(f"   ✓ Value range: [{normalized.min():.4f}, {normalized.max():.4f}]")
+    print(f"   [PASS]Normalized shape: {normalized.shape}")
+    print(f"   [PASS]Data type: {normalized.dtype}")
+    print(f"   [PASS]Value range: [{normalized.min():.4f}, {normalized.max():.4f}]")
     assert normalized.dtype == np.float32, f"Expected float32, got {normalized.dtype}"
     assert 0.0 <= normalized.min() and normalized.max() <= 1.0, "Values outside [0.0, 1.0]"
 
     # Test to_hsv
     print("\n4. Testing to_hsv()...")
     hsv = to_hsv(resized)
-    print(f"   ✓ HSV shape: {hsv.shape}")
-    print(f"   ✓ H range: [{hsv[:,:,0].min()}, {hsv[:,:,0].max()}]")
-    print(f"   ✓ S range: [{hsv[:,:,1].min()}, {hsv[:,:,1].max()}]")
-    print(f"   ✓ V range: [{hsv[:,:,2].min()}, {hsv[:,:,2].max()}]")
+    print(f"   [PASS]HSV shape: {hsv.shape}")
+    print(f"   [PASS]H range: [{hsv[:,:,0].min()}, {hsv[:,:,0].max()}]")
+    print(f"   [PASS]S range: [{hsv[:,:,1].min()}, {hsv[:,:,1].max()}]")
+    print(f"   [PASS]V range: [{hsv[:,:,2].min()}, {hsv[:,:,2].max()}]")
 
     return True
 
@@ -71,7 +71,7 @@ def test_augmentation():
 
     # Find first SUV image
     dataset_path = Path("data/raw_dataset")
-    suv_images = list(dataset_path.glob("SUV_*.png"))
+    suv_images = list(dataset_path.glob("SUV/SUV_*.png"))
 
     if not suv_images:
         print("ERROR: No SUV images found in dataset!")
@@ -86,26 +86,26 @@ def test_augmentation():
     # Test brightness augmentation
     print("\n1. Testing augment_brightness()...")
     bright = augment_brightness(image, factor_range=(0.8, 1.2))
-    print(f"   ✓ Output shape: {bright.shape}")
-    print(f"   ✓ Data type: {bright.dtype}")
+    print(f"   [PASS]Output shape: {bright.shape}")
+    print(f"   [PASS]Data type: {bright.dtype}")
 
     # Test rotation augmentation
     print("\n2. Testing augment_rotation()...")
     rotated = augment_rotation(image, angle_range=(-5, 5))
-    print(f"   ✓ Output shape: {rotated.shape}")
-    print(f"   ✓ Data type: {rotated.dtype}")
+    print(f"   [PASS]Output shape: {rotated.shape}")
+    print(f"   [PASS]Data type: {rotated.dtype}")
 
     # Test flip augmentation
     print("\n3. Testing augment_flip()...")
     flipped = augment_flip(image, probability=1.0)  # Force flip
-    print(f"   ✓ Output shape: {flipped.shape}")
-    print(f"   ✓ Data type: {flipped.dtype}")
+    print(f"   [PASS]Output shape: {flipped.shape}")
+    print(f"   [PASS]Data type: {flipped.dtype}")
 
     # Test full augmentation pipeline
     print("\n4. Testing augment_image()...")
     augmented = augment_image(image)
-    print(f"   ✓ Output shape: {augmented.shape}")
-    print(f"   ✓ Data type: {augmented.dtype}")
+    print(f"   [PASS]Output shape: {augmented.shape}")
+    print(f"   [PASS]Data type: {augmented.dtype}")
 
     return True
 
@@ -118,7 +118,7 @@ def test_pipelines():
 
     # Find first SPORT image
     dataset_path = Path("data/raw_dataset")
-    sport_images = list(dataset_path.glob("SPORT_*.png"))
+    sport_images = list(dataset_path.glob("SPORT/SPORT_*.png"))
 
     if not sport_images:
         print("ERROR: No SPORT images found in dataset!")
@@ -130,37 +130,37 @@ def test_pipelines():
     # Test preprocess_single without augmentation
     print("\n1. Testing preprocess_single(augment=False)...")
     result = preprocess_single(test_image_path, augment=False)
-    print(f"   ✓ Output shape: {result.shape}")
-    print(f"   ✓ Data type: {result.dtype}")
-    print(f"   ✓ Value range: [{result.min():.4f}, {result.max():.4f}]")
+    print(f"   [PASS]Output shape: {result.shape}")
+    print(f"   [PASS]Data type: {result.dtype}")
+    print(f"   [PASS]Value range: [{result.min():.4f}, {result.max():.4f}]")
     assert result.shape == (100, 100, 3), f"Expected (100, 100, 3), got {result.shape}"
     assert result.dtype == np.float32, f"Expected float32, got {result.dtype}"
 
     # Test preprocess_single with augmentation
     print("\n2. Testing preprocess_single(augment=True, n_augment=2)...")
     result = preprocess_single(test_image_path, augment=True, n_augment=2)
-    print(f"   ✓ Output type: {type(result)}")
-    print(f"   ✓ Number of images: {len(result)}")
-    print(f"   ✓ Each image shape: {result[0].shape}")
+    print(f"   [PASS]Output type: {type(result)}")
+    print(f"   [PASS]Number of images: {len(result)}")
+    print(f"   [PASS]Each image shape: {result[0].shape}")
     assert len(result) == 3, f"Expected 3 images (1 original + 2 augmented), got {len(result)}"
 
     # Test preprocess_batch
     print("\n3. Testing preprocess_batch()...")
     batch_paths = [
         sport_images[0],
-        list(dataset_path.glob("SEDAN_*.png"))[0],
-        list(dataset_path.glob("SUV_*.png"))[0]
+        list(dataset_path.glob("SEDAN/SEDAN_*.png"))[0],
+        list(dataset_path.glob("SUV/SUV_*.png"))[0]
     ]
     batch = preprocess_batch(batch_paths, augment=False)
-    print(f"   ✓ Batch shape: {batch.shape}")
-    print(f"   ✓ Data type: {batch.dtype}")
+    print(f"   [PASS]Batch shape: {batch.shape}")
+    print(f"   [PASS]Data type: {batch.dtype}")
     assert batch.shape == (3, 100, 100, 3), f"Expected (3, 100, 100, 3), got {batch.shape}"
 
     # Test preprocess_batch with augmentation
     print("\n4. Testing preprocess_batch(augment=True, n_augment=2)...")
     batch = preprocess_batch(batch_paths, augment=True, n_augment=2)
-    print(f"   ✓ Batch shape: {batch.shape}")
-    print(f"   ✓ Data type: {batch.dtype}")
+    print(f"   [PASS]Batch shape: {batch.shape}")
+    print(f"   [PASS]Data type: {batch.dtype}")
     assert batch.shape == (9, 100, 100, 3), f"Expected (9, 100, 100, 3), got {batch.shape}"
 
     return True
@@ -179,9 +179,9 @@ def main():
         return
 
     # Count images
-    sedan_count = len(list(dataset_path.glob("SEDAN_*.png")))
-    suv_count = len(list(dataset_path.glob("SUV_*.png")))
-    sport_count = len(list(dataset_path.glob("SPORT_*.png")))
+    sedan_count = len(list(dataset_path.glob("SEDAN/SEDAN_*.png")))
+    suv_count = len(list(dataset_path.glob("SUV/SUV_*.png")))
+    sport_count = len(list(dataset_path.glob("SPORT/SPORT_*.png")))
 
     print(f"\nDataset found:")
     print(f"  SEDAN: {sedan_count} images")
@@ -198,15 +198,15 @@ def main():
 
         if success:
             print("\n" + "=" * 60)
-            print("✓ ALL TESTS PASSED")
+            print("[PASS] ALL TESTS PASSED")
             print("=" * 60)
         else:
             print("\n" + "=" * 60)
-            print("✗ SOME TESTS FAILED")
+            print("[FAIL] SOME TESTS FAILED")
             print("=" * 60)
 
     except Exception as e:
-        print(f"\n✗ TEST FAILED WITH ERROR:")
+        print(f"\n[FAIL] TEST FAILED WITH ERROR:")
         print(f"   {type(e).__name__}: {e}")
         import traceback
         traceback.print_exc()
