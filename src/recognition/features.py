@@ -88,47 +88,49 @@ def extract_color_histogram(hsv_image: np.ndarray,
 
 def detect_spoiler(image: np.ndarray) -> float:
     """
-    Detect spoiler presence: a tall dark vertical bar at the rear of the car.
+    Detect spoiler presence: a near-black vertical bar at the rear of the
+    car, taller than the body itself.
 
-    The rear is the left ~20% of the car body (car faces right in the dataset).
-    The SPORT spoiler is a 6x32 black rectangle, taller than the body itself.
+    The spoiler is drawn at the rear (left side of the image, car faces
+    right) as a 6px-wide bar spanning above and below the body outline.
 
     Args:
         image: BGR uint8 image (100x100)
 
     Returns:
-        float: Confidence score in [0, 1]. High for SPORT.
+        float: Confidence score in [0, 1]. High for cars with a spoiler
+               (the SPORT category types).
     """
     mask = _body_mask(image)
+    brightness = image.astype(np.int16).sum(axis=2) / 3.0
 
-    # Rear region: left 25% of image (car center is ~x=50)
-    rear = mask[:, :25]
-
-    # Find body column extents to locate the car's rear edge
     col_sums = (mask > 0).sum(axis=0)
     body_cols = np.where(col_sums > 0)[0]
     if len(body_cols) == 0:
         return 0.0
 
-    rear_x = body_cols.min()
+    rear_x = int(body_cols.min())
+    rear_end = min(rear_x + 10, image.shape[1])
 
-    # Spoiler: dark pixels that extend ABOVE or BELOW the main body rows.
-    # Analyze the strip around the rear edge (rear_x .. rear_x + 8)
-    strip = image[:, rear_x:min(rear_x + 8, image.shape[1])]
+    # Dark rows (near-black, brightness < 45) in the rear strip
+    brightness = image.astype(np.int16).sum(axis=2) / 3.0
+    dark_col = (brightness[:, rear_x:rear_end] < 45).sum(axis=0)
+    if dark_col.size == 0 or dark_col.max() == 0:
+        return 0.0
+    spoiler_rows = int(dark_col.max())
 
-    # Dark pixels (spoiler is near-black (10,10,10))
-    darkness = 255 - strip.astype(np.int16).sum(axis=2) / 3
-    dark_ratio = float((darkness < 60).mean())
+    # Body height at a middle column (the spoiler column itself extends
+    # beyond the body outline, so it must not be used as the reference)
+    mid_x = int((body_cols.min() + body_cols.max()) // 2)
+    body_height = int(col_sums[mid_x])
+    if body_height <= 0:
+        return 0.0
 
-    # Spoiler height: count rows in the rear strip that are dark
-    dark_rows = (darkness < 60).any(axis=1)
-    # Compare with body height in the same columns
-    body_height = col_sums[rear_x:rear_x + 8].max() if rear_x + 8 < len(col_sums) else 0
-
-    # Score: dark strip present and tall relative to body
-    height_score = min(1.0, dark_rows.sum() / max(body_height, 1))
-    score = dark_ratio * 0.5 + min(1.0, height_score) * 0.5
-
+    # The spoiler bar (32px) is taller than the body (~28-30px): its dark
+    # rows exceed the body height. A plain rear (dark glass/wheels) never
+    # reaches the mid-body height. Ratio > ~1.0 = spoiler.
+    ratio = spoiler_rows / body_height
+    score = (ratio - 0.95) / 0.15
     return float(np.clip(score, 0.0, 1.0))
 
 

@@ -17,7 +17,12 @@ CLASSES = ["SEDAN", "SUV", "SPORT"]
 
 
 def _img_path(cls: str, idx: int = 0) -> Path:
-    return DATASET / cls / f"{cls}_{idx}.png"
+    # New dataset naming: {cls}_{car_type}_{i}.png — find the idx-th
+    # image of this class regardless of car type.
+    matches = sorted((DATASET / cls).glob(f"{cls}_*.png"))
+    if not matches:
+        raise FileNotFoundError(f"No images for {cls} in {DATASET / cls}")
+    return matches[idx]
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -217,32 +222,34 @@ class TestModelTraining:
     def test_load_dataset_count(self):
         from src.recognition.train_model import load_dataset
         paths, labels = load_dataset()
-        assert len(paths) == 150
-        assert len(labels) == 150
+        assert len(paths) == len(labels)
+        assert len(paths) > 0
+        assert len(paths) % 3 == 0  # equal count per class
 
     def test_load_dataset_balanced(self):
         from src.recognition.train_model import load_dataset
         _, labels = load_dataset()
-        for cls_idx in range(3):
-            assert int((labels == cls_idx).sum()) == 50
+        counts = [int((labels == cls_idx).sum()) for cls_idx in range(3)]
+        assert counts[0] == counts[1] == counts[2] and counts[0] > 0
 
     def test_split_data_sizes(self, all_paths):
         from src.recognition.features import extract_features_batch
         from src.recognition.train_model import load_dataset, split_data
-        _, labels = load_dataset()
+        paths, labels = load_dataset()
         X = extract_features_batch(all_paths)
         X_train, X_test, y_train, y_test = split_data(X, labels)
-        assert X_train.shape[0] == 120
-        assert X_test.shape[0] == 30
+        assert X_train.shape[0] + X_test.shape[0] == len(paths)
+        assert X_test.shape[0] == int(len(paths) * 0.2)
 
     def test_split_data_stratified(self, all_paths):
         from src.recognition.features import extract_features_batch
         from src.recognition.train_model import load_dataset, split_data
-        _, labels = load_dataset()
+        paths, labels = load_dataset()
         X = extract_features_batch(all_paths)
         _, _, y_train, y_test = split_data(X, labels)
         for cls_idx in range(3):
-            assert int((y_test == cls_idx).sum()) == 10
+            expected = int((labels == cls_idx).sum() * 0.2)
+            assert int((y_test == cls_idx).sum()) == expected
 
     def test_train_decision_tree(self, all_paths):
         from src.recognition.features import extract_features_batch
@@ -417,7 +424,9 @@ class TestIntegration:
     def test_overall_accuracy_above_threshold(self, all_paths):
         """Full dataset must score > 80% accuracy."""
         from src.recognition.predictor import predict_batch
-        true_labels = ([cls for cls in CLASSES for _ in range(50)])
+        # Truth label comes from the directory (class folder) each
+        # image lives in, so the count per class no longer matters.
+        true_labels = [p.parent.name for p in all_paths]
         results = predict_batch(all_paths)
         correct = sum(1 for pred, true in zip(results, true_labels)
                       if pred.get("vehicle_type") == true)

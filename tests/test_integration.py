@@ -270,7 +270,8 @@ class TestAcceptanceChecklist:
         from src.recognition.predictor import predict_vehicle
         from pathlib import Path
         for cls in VEHICLE_TYPES:
-            path = Path("data/raw_dataset") / cls / f"{cls}_0.png"
+            cls_dir = Path("data/raw_dataset") / cls
+            path = sorted(cls_dir.glob(f"{cls}_*.png"))[0]
             result = predict_vehicle(path)
             assert result["vehicle_type"] in VEHICLE_TYPES
 

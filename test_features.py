@@ -25,8 +25,21 @@ FAIL = "[FAIL]"
 
 
 def _load(class_name: str, idx: int = 0):
-    """Load a resized BGR image from the dataset."""
-    path = DATASET / class_name / f"{class_name}_{idx}.png"
+    """Load a resized BGR image from the dataset (new naming:
+    {CLS}_{car_type}_{i}.png — take the idx-th image of the class)."""
+    matches = sorted((DATASET / class_name).glob(f"{class_name}_*.png"))
+    path = matches[idx]
+    return resize_image(load_image(path)), path
+
+
+def _load_type(class_name: str, car_type: str, idx: int = 0):
+    """Load the idx-th image of a *specific* car type. `car_type` is the
+    full file prefix, e.g. "SPORT_SPORT" or "SEDAN_HYBRID_SEDAN_CABRIO"
+    (class prefix included) — used by the trait tests so that hybrid
+    designs (mixed traits within a category) don't skew the expected
+    trait relationships."""
+    matches = sorted((DATASET / class_name).glob(f"{car_type}_*.png"))
+    path = matches[idx % len(matches)]
     return resize_image(load_image(path)), path
 
 
@@ -75,11 +88,11 @@ def test_spoiler_detection():
     sport_scores, sedan_scores, suv_scores = [], [], []
 
     for i in range(n):
-        img, _ = _load("SPORT", i)
+        img, _ = _load_type("SPORT", "SPORT_SPORT", i)
         sport_scores.append(detect_spoiler(img))
-        img, _ = _load("SEDAN", i)
+        img, _ = _load_type("SEDAN", "SEDAN_SEDAN", i)
         sedan_scores.append(detect_spoiler(img))
-        img, _ = _load("SUV", i)
+        img, _ = _load_type("SUV", "SUV_SUV", i)
         suv_scores.append(detect_spoiler(img))
 
     ms = np.mean(sport_scores)
@@ -108,11 +121,11 @@ def test_roof_openness():
     sport_scores, sedan_scores, suv_scores = [], [], []
 
     for i in range(n):
-        img, _ = _load("SPORT", i)
+        img, _ = _load_type("SPORT", "SPORT_SPORT", i)
         sport_scores.append(detect_roof_openness(img))
-        img, _ = _load("SEDAN", i)
+        img, _ = _load_type("SEDAN", "SEDAN_SEDAN", i)
         sedan_scores.append(detect_roof_openness(img))
-        img, _ = _load("SUV", i)
+        img, _ = _load_type("SUV", "SUV_SUV", i)
         suv_scores.append(detect_roof_openness(img))
 
     ms = np.mean(sport_scores)
@@ -141,11 +154,11 @@ def test_nose_pointedness():
     sport_scores, sedan_scores, suv_scores = [], [], []
 
     for i in range(n):
-        img, _ = _load("SPORT", i)
+        img, _ = _load_type("SPORT", "SPORT_SPORT", i)
         sport_scores.append(detect_nose_pointedness(img))
-        img, _ = _load("SEDAN", i)
+        img, _ = _load_type("SEDAN", "SEDAN_SEDAN", i)
         sedan_scores.append(detect_nose_pointedness(img))
-        img, _ = _load("SUV", i)
+        img, _ = _load_type("SUV", "SUV_SUV", i)
         suv_scores.append(detect_nose_pointedness(img))
 
     ms = np.mean(sport_scores)
@@ -182,10 +195,13 @@ def test_shape_metrics():
     ok &= report("extent in (0,1]",       0 < m["extent"] <= 1.0, f"{m['extent']:.3f}")
 
     # SUV should be boxier (higher compactness) than SPORT/SEDAN
+    def _first_n(cls, n=10):
+        return sorted((DATASET / cls).glob(f"{cls}_*.png"))[:n]
+
     suv_compact  = np.mean([compute_shape_metrics(resize_image(load_image(
-        DATASET / "SUV" / f"SUV_{i}.png")))["compactness"] for i in range(10)])
+        p)))["compactness"] for p in _first_n("SUV")])
     sed_compact  = np.mean([compute_shape_metrics(resize_image(load_image(
-        DATASET / "SEDAN" / f"SEDAN_{i}.png")))["compactness"] for i in range(10)])
+        p)))["compactness"] for p in _first_n("SEDAN")])
 
     ok &= report("SUV more compact than SEDAN",
                  suv_compact > sed_compact,
@@ -236,10 +252,10 @@ def test_extract_features_batch():
     ok = True
 
     # Small batch: 3 images, one per class
+    # (new naming: {CLS}_{car_type}_{i}.png — take the first of each)
     paths = [
-        DATASET / "SEDAN" / "SEDAN_0.png",
-        DATASET / "SUV"   / "SUV_0.png",
-        DATASET / "SPORT" / "SPORT_0.png",
+        sorted((DATASET / cls).glob(f"{cls}_*.png"))[0]
+        for cls in ("SEDAN", "SUV", "SPORT")
     ]
     batch = extract_features_batch(paths)
 
@@ -254,8 +270,9 @@ def test_extract_features_batch():
         sorted((DATASET / "SPORT").glob("SPORT_*.png"))
     )
     full_batch = extract_features_batch(all_paths)
-    ok &= report("full dataset shape (150, 518)",
-                 full_batch.shape == (150, 518), str(full_batch.shape))
+    n_expected = len(all_paths)
+    ok &= report(f"full dataset shape ({n_expected}, 518)",
+                 full_batch.shape == (n_expected, 518), str(full_batch.shape))
 
     # Feature vectors should differ across classes on average
     sed_mean  = full_batch[:50].mean(axis=0)
