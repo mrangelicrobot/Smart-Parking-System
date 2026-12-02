@@ -1,189 +1,167 @@
 """
-Smart Parking Management System — main application (Phase 3).
+Smart Parking Management System — main application.
 
 Runs the full end-to-end demo:
-    arrival -> recognition -> allocation -> pathfinding -> animation -> stats
-
-Phase 3 additions:
-  - Camera pan/zoom over the lot (arrows/drag, mouse wheel, R to reset)
-  - Pause/resume (P), simulation speed x0.5..x4 (+/- keys)
-  - Manual spawn (SPACE), Reset (CTRL+R)
-  - Mouse hover tooltips and slot pinning (click)
-  - Toggleable overlays (slot IDs, paths, recognition, night mode)
+    arrival (U-top IN) -> recognition -> allocation -> pathfinding ->
+    parking with timer -> departure (U-bottom OUT) -> slot release
 
 Run:  python main.py
 """
 
+import random
 import sys
 from pathlib import Path
-
-# Ensure project root is importable when run as a script
-sys.path.insert(0, str(Path(__file__).parent))
-
-import random
 import pygame
 
-from src.common.constants import (
-    VEHICLE_TYPES, DURATION_TIERS, FPS,
-    WINDOW_WIDTH, WINDOW_HEIGHT, TEXT_COLOR,
-)
+sys.path.insert(0, str(Path(__file__).parent))
+
+from src.common.constants import FPS
 from src.common.state import ParkingState
-from src.integration.controller import SimulationController
-from src.graphics.camera import Camera
-from src.graphics.parking_view import ParkingView
-from src.graphics.ui import UIPanel
-from src.graphics.interaction import InteractionManager
 from src.graphics.animation import MovingVehicle
-from src.graphics.layout import PANEL_LEFT, ROWS, CELL_SIZE
-from src.graphics.lighting import Lighting
+from src.graphics.parking_view import (
+    DEFAULT_SCREEN_HEIGHT,
+    DEFAULT_SCREEN_WIDTH,
+    ParkingView,
+)
+from src.graphics.ui import UIPanel
+from src.integration.controller import SimulationController
 
-# Demo pacing (seconds between arrivals)
-ARRIVAL_INTERVAL = 3.0
-# Duration tiers weights: mostly SHORT to exercise tier transitions
-TIER_WEIGHTS = {"SHORT": 0.5, "MEDIUM": 0.3, "LONG": 0.2}
+ARRIVAL_INTERVAL = 2.5
+TIER_WEIGHTS = {"SHORT": 0.45, "MEDIUM": 0.35, "LONG": 0.20}
 
-SPEED_STEPS = [0.5, 1.0, 2.0, 4.0]
+# مدة وقوف السيارة بالثواني حسب نوع المدة
+STAY_DURATIONS = {
+    "SHORT": 6.0,
+    "MEDIUM": 11.0,
+    "LONG": 16.0,
+}
 
 
 def main():
     pygame.init()
-    screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
+    screen = pygame.display.set_mode((DEFAULT_SCREEN_WIDTH, DEFAULT_SCREEN_HEIGHT))
     pygame.display.set_caption("Smart Parking Management System")
     clock = pygame.time.Clock()
 
     state = ParkingState()
     controller = SimulationController(state, use_recognition=True)
-    camera = Camera(PANEL_LEFT, ROWS * CELL_SIZE,
-                    PANEL_LEFT, ROWS * CELL_SIZE)
-    view = ParkingView(screen, camera)
+    view = ParkingView(DEFAULT_SCREEN_WIDTH, DEFAULT_SCREEN_HEIGHT)
     panel = UIPanel(screen)
-    interaction = InteractionManager(camera, view, state)
-    lighting = Lighting()
 
-    movers = []          # active MovingVehicle objects
-    next_arrival = 1.5
+    movers = []            # سيارات في حالة دخول أو خروج حالية
+    parked_timers = {}     # vehicle_id -> (start_park_time, stay_duration)
+    departing_ids = set()  # سيارات بدأت الخروج ولا يجب إخراجها مرة أخرى
+    finished_ids = set()   # سيارات غادرت بالكامل
+    next_arrival = 1.0
     sim_time = 0.0
-    paused = False
-    speed_idx = 1        # SPEED_STEPS[1] == 1.0
-    mouse_pos = (0, 0)
-    dragging = False
-    drag_last = (0, 0)
-
-    def _spawn():
-        tier = random.choices(
-            list(TIER_WEIGHTS.keys()),
-            weights=list(TIER_WEIGHTS.values()))[0]
-        result = controller.spawn_vehicle(duration_tier=tier)
-        if result.get("success") and result.get("path"):
-            mv = MovingVehicle(result["path"],
-                               result["vehicle_type"],
-                               result["vehicle_id"])
-            movers.append(mv)
 
     running = True
     while running:
-        raw_dt = clock.tick(FPS) / 1000.0
-        dt = 0.0 if paused else raw_dt * SPEED_STEPS[speed_idx]
+        dt = clock.tick(FPS) / 1000.0
         sim_time += dt
 
-        # ── events ────────────────────────────────────────────────────
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 running = False
             elif event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_SPACE:
-                    _spawn()
+                    _spawn(controller, view, movers, finished_ids)
                 elif event.key == pygame.K_ESCAPE:
                     running = False
-                elif event.key == pygame.K_p:
-                    paused = not paused
-                elif event.key == pygame.K_PLUS or event.key == pygame.K_EQUALS:
-                    speed_idx = min(len(SPEED_STEPS) - 1, speed_idx + 1)
-                elif event.key == pygame.K_MINUS:
-                    speed_idx = max(0, speed_idx - 1)
-                elif event.key == pygame.K_r and event.mod & pygame.KMOD_CTRL:
-                    # Full reset: fresh state, clear movers
-                    state.__init__()
-                    controller.__init__(state, use_recognition=True)
-                    movers.clear()
-                    sim_time = 0.0
-                    next_arrival = 1.5
-                elif event.key == pygame.K_r:
-                    camera.reset()
-                elif event.key == pygame.K_s:
-                    # Toggle allocation strategy (Phase 4.3)
-                    s = "demand" if controller.allocation_strategy == "baseline" else "baseline"
-                    controller.allocation_strategy = s
-                    controller.last_event = f"Strategy: {s.upper()}"
-            elif event.type == pygame.MOUSEWHEEL:
-                if event.x or event.y:
-                    camera.zoom_at(mouse_pos,
-                                   1.1 if event.y > 0 else 1 / 1.1)
-            elif event.type == pygame.MOUSEBUTTONDOWN:
-                if event.button == 1:
-                    # Click: pin/unpin slot, else start camera drag
-                    if not interaction.click(mouse_pos):
-                        dragging = True
-                        drag_last = event.pos
-                elif event.button == 3:
-                    dragging = True
-                    drag_last = event.pos
-            elif event.type == pygame.MOUSEBUTTONUP:
-                if event.button in (1, 3):
-                    dragging = False
-            elif event.type == pygame.MOUSEMOTION:
-                mouse_pos = event.pos
-                if dragging:
-                    camera.pan(drag_last[0] - event.pos[0],
-                               drag_last[1] - event.pos[1])
-                    drag_last = event.pos
 
-        # Keyboard pan (per-frame, keys held)
-        pan_speed = 400 * raw_dt
-        keys = pygame.key.get_pressed()
-        if keys[pygame.K_LEFT]:
-            camera.pan(-pan_speed, 0)
-        if keys[pygame.K_RIGHT]:
-            camera.pan(pan_speed, 0)
-        if keys[pygame.K_UP]:
-            camera.pan(0, -pan_speed)
-        if keys[pygame.K_DOWN]:
-            camera.pan(0, pan_speed)
+        controller.tick(dt)
 
-        # ── simulation updates ────────────────────────────────────────
-        if not paused:
-            controller.tick(dt)
-            controller.auto_departures(max_parked_seconds=35.0)
+        # 1. وصول سيارات جديدة فقط إذا كانت هناك خانات متاحة فعلياً
+        active_count = len(controller.state.vehicles)
+        if sim_time >= next_arrival and active_count < len(view.spots):
+            _spawn(controller, view, movers, finished_ids)
+            next_arrival = sim_time + ARRIVAL_INTERVAL
 
-            # Scheduled arrivals
-            if sim_time >= next_arrival and len(controller.state.vehicles) < 29:
-                _spawn()
-                next_arrival = sim_time + ARRIVAL_INTERVAL
+        # 2. تحديث مؤقتات السيارات المركونة وإخراج من انتهى وقتها
+        for vid, (start_t, duration) in list(parked_timers.items()):
+            if vid in departing_ids or vid in finished_ids:
+                continue
 
-            # Advance animations
-            for mv in movers[:]:
-                mv.update(dt)
-            movers[:] = [mv for mv in movers if not mv.finished]
+            veh = controller.state.vehicles.get(vid)
+            if veh is None or not veh.assigned_slot_id:
+                parked_timers.pop(vid, None)
+                view.remove_parked_vehicle(vid)
+                continue
 
-        # ── render ────────────────────────────────────────────────────
-        lighting.update(dt)
-        light_level = lighting.darkness
+            elapsed = sim_time - start_t
+            remaining = max(0.0, duration - elapsed)
+            view.update_vehicle_timer(vid, remaining)
 
-        view.draw(state, sim_time, movers=movers,
-                  highlight_slot=interaction.pinned_slot,
-                  light_level=light_level)
-        hover = interaction.update_hover(mouse_pos, controller.clock)
-        panel.draw(state, sim_time, controller.last_event,
-                  paused=paused, speed=SPEED_STEPS[speed_idx],
-                  hover=hover, pinned=interaction.pinned_info(controller.clock),
-                  analytics=controller.analytics,
-                  decision_log=controller.decision_log,
-                  show_recognition=True,
-                  last_prediction=getattr(controller, 'last_prediction', None))
+            if elapsed >= duration:
+                slot_id = veh.assigned_slot_id
+                departing_ids.add(vid)
+                parked_timers.pop(vid, None)
+                view.remove_parked_vehicle(vid)
+
+                exit_route = view.build_exit_route(slot_id)
+                mv = MovingVehicle(
+                    exit_route,
+                    str(veh.vehicle_type).upper(),
+                    vid,
+                    speed=260.0,
+                    pixel_path=True,
+                )
+                mv.target_slot_id = slot_id
+                mv.is_departure = True
+                movers.append(mv)
+                controller.last_event = f"{vid} ({veh.duration_tier}) time up -> OUT"
+
+        # 3. تحديث حركة السيارات المتحركة (دخول أو خروج)
+        for mv in movers[:]:
+            mv.update(dt)
+            if mv.finished:
+                vid = mv.vehicle_id
+                if getattr(mv, "is_departure", False):
+                    departing_ids.discard(vid)
+                    finished_ids.add(vid)
+                    view.remove_parked_vehicle(vid)
+                    controller.depart_vehicle(vid)
+                else:
+                    slot_id = getattr(mv, "target_slot_id", "")
+                    veh = controller.state.vehicles.get(vid)
+                    tier_key = str(getattr(veh, "duration_tier", "SHORT")).upper()
+                    duration = STAY_DURATIONS.get(tier_key, 8.0)
+                    parked_timers[vid] = (sim_time, duration)
+                    view.mark_vehicle_arrived(vid, slot_id, mv.vehicle_type, duration)
+                movers.remove(mv)
+
+        # 4. الرسم
+        view.draw(state, sim_time)
+        for mv in movers:
+            mv.draw(screen)
+        panel.draw(state, sim_time, controller.last_event)
 
         pygame.display.flip()
 
     pygame.quit()
+
+
+def _spawn(controller, view, movers, finished_ids):
+    tier = random.choices(
+        list(TIER_WEIGHTS.keys()),
+        weights=list(TIER_WEIGHTS.values()),
+    )[0]
+    result = controller.spawn_vehicle(duration_tier=tier)
+    if result.get("success") and result.get("slot_id") is not None:
+        vid = result["vehicle_id"]
+        finished_ids.discard(vid)
+        car_type = str(result["vehicle_type"]).upper()
+        route = view.build_parking_route(result["slot_id"])
+        mv = MovingVehicle(
+            route,
+            car_type,
+            vid,
+            speed=250.0,
+            pixel_path=True,
+        )
+        mv.target_slot_id = result["slot_id"]
+        mv.is_departure = False
+        movers.append(mv)
 
 
 if __name__ == "__main__":

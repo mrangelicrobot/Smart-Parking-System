@@ -1,231 +1,313 @@
 """
-Parking lot rendering — draws the full lot: roads, sections, slots,
-entrance/exit, and parked cars. Routed through a Camera (pan/zoom).
-
-Reads state from the central ParkingState; never makes allocation
-decisions (PROJECT_MASTER_GUIDE.md section 6).
+Parking lot view matching the 3-row horizontal layout with entrance (IN)
+and exit (OUT) on the left side and the U-turn on the right side,
+as sketched in the reference diagram.
 """
 
+import hashlib
 import pygame
+from src.graphics.car import Car
 
-from typing import Optional
+COLOR_GRASS = (110, 165, 80)
+COLOR_ROAD = (48, 52, 65)
+COLOR_LANE = (240, 240, 240)
+COLOR_TEXT = (255, 255, 255)
 
-from src.common.constants import (
-    SEDAN, SUV, SPORT, VEHICLE_TYPES, SECTION_COLORS, TIER_FILL_COLORS,
-    ROAD_COLOR, LANE_MARKING_COLOR, ENTRANCE_COLOR, BACKGROUND_COLOR,
-    WINDOW_WIDTH, WINDOW_HEIGHT,
-)
-from src.common.state import ParkingState
-from src.graphics.camera import Camera
-from src.graphics.layout import (
-    CELL_SIZE, COLS, ROWS, ROAD_COL, PANEL_LEFT,
-    ENTRANCE_CELL, EXIT_CELL, SLOT_POSITIONS,
-    pixel_pos, center_pixel,
-)
-from src.graphics.car import draw_car
-from src.graphics.textures import (
-    asphalt_surface, grass_surface, lamp_pool_surface)
+LOT_WIDTH = 1320
+LOT_HEIGHT = 780
+PANEL_WIDTH = 240
+DEFAULT_SCREEN_WIDTH = LOT_WIDTH + PANEL_WIDTH  # 1560
+DEFAULT_SCREEN_HEIGHT = LOT_HEIGHT              # 780
 
-# Per-vehicle paint colors (derived from vehicle_id so each car looks distinct)
-_PALETTE = [
-    (60, 120, 220), (60, 180, 80), (220, 70, 70), (200, 160, 40),
-    (150, 90, 200), (90, 190, 200), (230, 140, 60), (120, 120, 130),
-]
+# المدخل والمخرج على اليسار، وحرف الـ U على اليمين
+U_COL_X = 1195.0
+UPPER_LANE_Y = 250.0
+LOWER_LANE_Y = 505.0
+
+ENTRANCE_POINT = (75.0, LOWER_LANE_Y)  # مدخل (يسار - حارة سفلية)
+EXIT_POINT = (75.0, UPPER_LANE_Y)      # مخرج (يسار - حارة علوية)
+
+BORDER_COLORS = {
+    "SPORT": (231, 76, 60),
+    "SUV": (46, 204, 113),
+    "SEDAN": (52, 152, 219),
+    "HYBRID_SPORT_SEDAN": (155, 89, 182),
+    "HYBRID_SUV_SPORT": (230, 126, 34),
+    "HYBRID_SEDAN_CABRIO": (26, 188, 156),
+    "HYBRID_SUV_CABRIO": (241, 196, 15),
+    "HYBRID_SUV_OPEN": (149, 165, 166),
+}
+
+TIME_BG_COLORS = {
+    "SHORT": (250, 250, 250),
+    "MEDIUM": (140, 140, 140),
+    "LONG": (40, 40, 40),
+}
+
+SPOT_WIDTH = 60
+SPOT_HEIGHT = 110
 
 
-def vehicle_color(vehicle_id: str):
-    """Deterministic distinct color per vehicle_id."""
-    try:
-        n = int(vehicle_id.replace("V", ""))
-    except ValueError:
-        n = abs(hash(vehicle_id))
-    return _PALETTE[n % len(_PALETTE)]
+def vehicle_color(vehicle_id: str) -> tuple:
+    digest = hashlib.md5(str(vehicle_id).encode("utf-8")).digest()
+    return (
+        65 + (digest[0] % 175),
+        65 + (digest[1] % 175),
+        65 + (digest[2] % 175),
+    )
+
+
+class ParkingSpot:
+    def __init__(self, x, y, width, height, category, time_type="SHORT", spot_id=""):
+        self.rect = pygame.Rect(x, y, width, height)
+        self.category = str(category).upper()
+        self.time_type = str(time_type).upper()
+        self.spot_id = spot_id
+        self.is_occupied = False
+        self.car = None
+        self.remaining_label = ""
+
+    def draw(self, surface):
+        bg_color = TIME_BG_COLORS.get(self.time_type, (250, 250, 250))
+        if self.is_occupied:
+            bg_color = (120, 50, 50)
+
+        pygame.draw.rect(surface, bg_color, self.rect)
+        border_col = BORDER_COLORS.get(self.category, (255, 255, 255))
+        pygame.draw.rect(surface, border_col, self.rect, 3)
+
+        if self.is_occupied and self.car:
+            self.car.draw(surface)
+            if self.remaining_label:
+                badge_font = pygame.font.SysFont(None, 16, bold=True)
+                txt = badge_font.render(self.remaining_label, True, (255, 240, 120))
+                pygame.draw.rect(
+                    surface,
+                    (20, 24, 33),
+                    pygame.Rect(self.rect.x + 10, self.rect.bottom - 18, 40, 15),
+                    border_radius=3,
+                )
+                surface.blit(txt, (self.rect.x + 15, self.rect.bottom - 17))
 
 
 class ParkingView:
-    """Renders the parking lot onto a Pygame Surface through a camera."""
-
-    def __init__(self, screen: pygame.Surface, camera: Optional[Camera] = None):
-        self.screen = screen
-        self.camera = camera or Camera(
-            PANEL_LEFT, ROWS * CELL_SIZE, PANEL_LEFT, ROWS * CELL_SIZE)
-        self.font_small = pygame.font.SysFont("consolas", 11)
-        self.font_tiny = pygame.font.SysFont("consolas", 9)
-        self.show_slot_ids = False
-        # Pre-rendered surfaces (Phase 3 G2)
-        self._asphalt = None
-        self._grass = None
-        self._bg = None
-        self._build_surfaces()
-
-    # ------------------------------------------------------------------
-    def _build_surfaces(self) -> None:
-        """Build the tiled texture surfaces and the static background once."""
-        w, h = PANEL_LEFT, ROWS * CELL_SIZE
-        self._asphalt = asphalt_surface(w, h, seed=7)
-        self._grass = grass_surface(w, h, seed=13)
-        # Static background: grass, roads, markings, sections, entrance/exit
-        bg = self._grass.copy()
-        self._draw_roads(bg)
-        self._draw_sections(bg)
-        self._draw_entrance_exit(bg)
-        self._bg = bg
-
-    # ------------------------------------------------------------------
-    def draw(self, state: ParkingState, current_time: float,
-             movers=None, highlight_slot: Optional[str] = None,
-             light_level: float = 1.0) -> None:
-        """Full redraw of the lot from the central state."""
-        cam = self.camera
-        self.screen.fill(BACKGROUND_COLOR)
-
-        # The world is composed on a 1:1 surface each frame: the static
-        # background (roads/sections/entrance) is pre-rendered, only the
-        # dynamic slots/cars are redrawn. The camera then blits it with
-        # pan/zoom applied.
-        world = self._bg.copy()
-        self._draw_slots(world, state, current_time)
-
-        if movers:
-            for mv in movers:
-                mv.draw(world, light_level=light_level)
-
-        if highlight_slot:
-            self._draw_highlight(world, highlight_slot)
-
-        zoom = cam.zoom
-        if abs(zoom - 1.0) < 0.01:
-            self.screen.blit(world, (-int(cam.x), -int(cam.y)))
+    def __init__(self, screen_or_width, screen_height=DEFAULT_SCREEN_HEIGHT):
+        if isinstance(screen_or_width, pygame.Surface):
+            self.surface = screen_or_width
+            self.width = screen_or_width.get_width()
+            self.height = screen_or_width.get_height()
         else:
-            scaled = pygame.transform.smoothscale(
-                world, (int(PANEL_LEFT * zoom), int(ROWS * CELL_SIZE * zoom)))
-            self.screen.blit(scaled, (-int(cam.x * zoom), -int(cam.y * zoom)))
+            self.surface = None
+            self.width = screen_or_width
+            self.height = screen_height
 
-    # ------------------------------------------------------------------
-    def _draw_highlight(self, world, slot_id: str) -> None:
-        """Pulsing outline around the pinned/highlighted slot (G3)."""
-        pos = SLOT_POSITIONS.get(slot_id)
-        if not pos:
-            return
-        x, y = pixel_pos(*pos)
-        import math, time as _t  # local: only used for the pulse
-        pulse = 2 + int(2 * (1 + math.sin(_t.time() * 6)) / 2)
-        rect = pygame.Rect(x - 3, y - 3, CELL_SIZE + 2, CELL_SIZE + 2)
-        pygame.draw.rect(world, (255, 230, 90), rect, pulse)
+        self.spots = []
+        self._slot_lookup = {}
+        self.arrived_vehicles = {}
+        self.initialize_spots()
 
-    # ------------------------------------------------------------------
-    def _draw_roads(self, surface: pygame.Surface) -> None:
-        """Draw the road surfaces (asphalt texture) and white lane markings."""
-        # Central vertical road
-        road_rect = pygame.Rect(ROAD_COL * CELL_SIZE, 0,
-                                CELL_SIZE, ROWS * CELL_SIZE)
-        surface.blit(self._asphalt, road_rect, area=road_rect)
-        # Top and bottom access roads
-        top = pygame.Rect(0, 0, PANEL_LEFT, CELL_SIZE)
-        bottom = pygame.Rect(0, (ROWS - 1) * CELL_SIZE, PANEL_LEFT, CELL_SIZE)
-        surface.blit(self._asphalt, top, area=top)
-        surface.blit(self._asphalt, bottom, area=bottom)
+    def initialize_spots(self):
+        self.spots.clear()
+        self._slot_lookup.clear()
 
-        # Lane markings (dashed) on the central road
-        for y in range(0, ROWS * CELL_SIZE, 40):
-            cx = ROAD_COL * CELL_SIZE + CELL_SIZE // 2
-            pygame.draw.line(surface, LANE_MARKING_COLOR,
-                             (cx - 4, y), (cx - 4, y + 20), 2)
+        slot_sequence = [
+            ("SHORT", 1), ("SHORT", 2), ("SHORT", 3),
+            ("MEDIUM", 1), ("MEDIUM", 2), ("MEDIUM", 3), ("MEDIUM", 4),
+            ("LONG", 1), ("LONG", 2), ("LONG", 3),
+        ]
 
-    # ------------------------------------------------------------------
-    def _draw_sections(self, surface: pygame.Surface) -> None:
-        """Draw the three section borders in their category colors."""
-        band_rows = {SEDAN: (1, 4), SUV: (6, 9), SPORT: (11, 14)}
-        for section, (r0, r1) in band_rows.items():
-            color = SECTION_COLORS[section]
-            rect = pygame.Rect(3 * CELL_SIZE, r0 * CELL_SIZE,
-                               (COLS - 6) * CELL_SIZE,
-                               (r1 - r0 + 1) * CELL_SIZE)
-            pygame.draw.rect(surface, color, rect, 3)
+        rows_config = [
+            ("SEDAN", 65),
+            ("SUV", 320),
+            ("SPORT", 575),
+        ]
 
-    # ------------------------------------------------------------------
-    def _draw_slots(self, surface: pygame.Surface,
-                    state: ParkingState, current_time: float) -> None:
-        """Draw every slot: fill by tier/state, border by section."""
-        for slot_id, (col, row) in SLOT_POSITIONS.items():
-            slot = state.get_slot(slot_id)
-            x, y = pixel_pos(col, row)
-            # Painted-slot look: outer border + corner ticks (G2)
-            outer = pygame.Rect(x, y, CELL_SIZE - 4, CELL_SIZE - 4)
-            inner = outer.inflate(-8, -8)
+        for category, y in rows_config:
+            for idx, (tier, num) in enumerate(slot_sequence):
+                x = 175 + (idx * 75)
+                slot_id = f"{category}-{tier}-{num:02d}"
+                spot = ParkingSpot(
+                    x, y, SPOT_WIDTH, SPOT_HEIGHT,
+                    category=category, time_type=tier, spot_id=slot_id,
+                )
+                self.spots.append(spot)
+                self._slot_lookup[slot_id] = spot
 
-            # Fill color: elapsed tier of occupant, or configured tier if free
-            tier = state.slot_tier_fill(slot_id)
-            fill = TIER_FILL_COLORS[tier]
-
-            pygame.draw.rect(surface, fill, outer)
-            pygame.draw.rect(surface, SECTION_COLORS[slot.section], outer, 2)
-            pygame.draw.rect(surface, (120, 120, 120), inner, 1)
-            # Corner ticks
-            for cx1, cy1 in (outer.topleft, outer.topright,
-                             outer.bottomleft, outer.bottomright):
-                pygame.draw.circle(surface, (140, 140, 140),
-                                   (int(cx1), int(cy1)), 2)
-
-            if slot.occupied:
-                # Draw the parked car inside the slot
-                cx, cy = x + (CELL_SIZE - 4) // 2, y + (CELL_SIZE - 4) // 2
-                vehicle = state.vehicles.get(slot.vehicle_id)
-                color = vehicle_color(slot.vehicle_id)
-                variant = vehicle.car_variant if vehicle else 0
-                draw_car(surface, vehicle.vehicle_type if vehicle else SEDAN,
-                         cx, cy, color=color, angle=90, scale=0.55,
-                         variant=variant)
-                if slot.is_overflow:
-                    # overflow marker
-                    pygame.draw.circle(surface, (255, 200, 0),
-                                       (outer.right - 8, outer.top + 8), 4)
-
-            if self.show_slot_ids:
-                label = self.font_tiny.render(slot_id.split("-")[-1], True, (90, 90, 95))
-                surface.blit(label, (x + 2, y + CELL_SIZE - 16))
-
-    # ------------------------------------------------------------------
-    def _draw_entrance_exit(self, surface: pygame.Surface) -> None:
-        """Entrance (top) and exit (bottom) markers with striped barriers."""
-        ex, ey = pixel_pos(*ENTRANCE_CELL)
-        rect = pygame.Rect(ex, ey, CELL_SIZE, CELL_SIZE)
-        self._draw_barrier(surface, rect, ENTRANCE_COLOR, horizontal=True)
-
-        xx, xy = pixel_pos(*EXIT_CELL)
-        rect = pygame.Rect(xx, xy, CELL_SIZE, CELL_SIZE)
-        self._draw_barrier(surface, rect, (255, 120, 120), horizontal=True)
-
-    def _draw_barrier(self, surface, rect, color, horizontal=True) -> None:
-        """Striped boom barrier frame around the entrance/exit cell."""
-        pygame.draw.rect(surface, color, rect, 3)
-        # Diagonal hazard stripes along the top edge of the cell
-        stripe_h = 6
-        y0 = rect.top + 4
-        for i, x0 in enumerate(range(rect.left + 4, rect.right - 12, 10)):
-            c = (30, 30, 30) if i % 2 == 0 else color
-            pygame.draw.line(surface, c, (x0, y0 + stripe_h),
-                             (x0 + 8, y0), 4)
-        label = self.font_small.render(
-            "IN" if color == ENTRANCE_COLOR else "OUT", True, color)
-        surface.blit(label, (rect.left + 6, rect.top + 14))
-
-    # ------------------------------------------------------------------
-    def _draw_entrance_marker(self, surface) -> None:
-        """(kept for API compatibility; labels disabled to avoid clutter)"""
-        pass
-
-    # ------------------------------------------------------------------
-    # Hit-testing (G3) — uses the camera inverse transform
-    # ------------------------------------------------------------------
-    def slot_at(self, world_xy) -> Optional[str]:
-        """World-coordinate point -> slot_id under it, or None."""
-        wx, wy = world_xy
-        col, row = int(wx // CELL_SIZE), int(wy // CELL_SIZE)
-        for slot_id, (c, r) in SLOT_POSITIONS.items():
-            if (c, r) == (col, row):
-                return slot_id
+    def get_spot(self, slot_id):
+        if slot_id in self._slot_lookup:
+            return self._slot_lookup[slot_id]
+        parts = str(slot_id).split("-")
+        if len(parts) >= 2:
+            prefix = f"{parts[0].upper()}-{parts[1].upper()}-"
+            for s in self.spots:
+                if str(s.spot_id).startswith(prefix):
+                    return s
         return None
 
-    def world_from_screen(self, screen_xy) -> tuple:
-        return self.camera.unapply(screen_xy)
+    def mark_vehicle_arrived(
+        self,
+        vehicle_id: str,
+        slot_id: str,
+        car_type: str,
+        remaining_seconds: float = 0.0,
+    ):
+        if vehicle_id and slot_id:
+            self.arrived_vehicles[vehicle_id] = (
+                slot_id,
+                str(car_type).upper(),
+                max(0.0, float(remaining_seconds)),
+            )
+
+    def update_vehicle_timer(self, vehicle_id: str, remaining_seconds: float):
+        if vehicle_id in self.arrived_vehicles:
+            slot_id, car_type, _ = self.arrived_vehicles[vehicle_id]
+            self.arrived_vehicles[vehicle_id] = (
+                slot_id,
+                car_type,
+                max(0.0, float(remaining_seconds)),
+            )
+
+    def remove_parked_vehicle(self, vehicle_id: str):
+        self.arrived_vehicles.pop(vehicle_id, None)
+
+    def build_parking_route(self, slot_id) -> list:
+        """
+        الدخول من المدخل على اليسار (الحارة السفلية):
+        - إذا كانت الخانة في الصف السفلي (SPORT): تسير يميناً إلى عمود الخانة ثم تنزل للخانة.
+        - إذا كانت الخانة في الصف الأوسط (SUV) أو العلوي (SEDAN): تسير يميناً إلى حرف الـ U على اليمين،
+          تلف صعوداً إلى الحارة العلوية، ثم تسير يساراً إلى عمود الخانة وتدخلها.
+        """
+        spot = self.get_spot(slot_id)
+        if spot is None:
+            return [ENTRANCE_POINT, (U_COL_X, LOWER_LANE_Y), (U_COL_X, UPPER_LANE_Y), EXIT_POINT]
+
+        cx = float(spot.rect.centerx)
+        cy = float(spot.rect.centery)
+
+        if cy >= 565:
+            # صف SPORT أسفل
+            return [
+                ENTRANCE_POINT,
+                (cx, LOWER_LANE_Y),
+                (cx, cy),
+            ]
+        elif cy >= 310:
+            # صف SUV منتصف: لف عبر حرف الـ U لليمين وصعود للحارة العلوية ثم النزول للخانة
+            return [
+                ENTRANCE_POINT,
+                (U_COL_X, LOWER_LANE_Y),
+                (U_COL_X, UPPER_LANE_Y),
+                (cx, UPPER_LANE_Y),
+                (cx, cy),
+            ]
+        else:
+            # صف SEDAN أعلى: لف عبر حرف الـ U لليمين وصعود للحارة العلوية ثم الصعود للخانة
+            return [
+                ENTRANCE_POINT,
+                (U_COL_X, LOWER_LANE_Y),
+                (U_COL_X, UPPER_LANE_Y),
+                (cx, UPPER_LANE_Y),
+                (cx, cy),
+            ]
+
+    def build_exit_route(self, slot_id) -> list:
+        """
+        الخروج من الخانة إلى المخرج على اليسار (الحارة العلوية):
+        - من الخانة إلى أقرب حارة، ثم السير يساراً حتى المخرج (EXIT_POINT) على اليسار.
+        """
+        spot = self.get_spot(slot_id)
+        if spot is None:
+            return [(U_COL_X, UPPER_LANE_Y), EXIT_POINT]
+
+        cx = float(spot.rect.centerx)
+        cy = float(spot.rect.centery)
+
+        if cy < 565:
+            # صف SEDAN أو SUV: تخرج للحارة العلوية وتمشي يساراً للمخرج
+            return [
+                (cx, cy),
+                (cx, UPPER_LANE_Y),
+                EXIT_POINT,
+            ]
+        else:
+            # صف SPORT أسفل: تخرج للحارة السفلية وتلف من حرف الـ U للحارة العلوية ثم يساراً للمخرج
+            return [
+                (cx, cy),
+                (cx, LOWER_LANE_Y),
+                (U_COL_X, LOWER_LANE_Y),
+                (U_COL_X, UPPER_LANE_Y),
+                EXIT_POINT,
+            ]
+
+    def _parked_angle_for_spot(self, spot: ParkingSpot) -> float:
+        return 90.0 if spot.rect.centery < 310 else -90.0
+
+    def _sync_with_state(self, state):
+        for spot in self.spots:
+            spot.is_occupied = False
+            spot.car = None
+            spot.remaining_label = ""
+
+        for vid, (slot_id, car_type, rem_sec) in self.arrived_vehicles.items():
+            spot = self.get_spot(slot_id)
+            if spot is not None and not spot.is_occupied:
+                spot.is_occupied = True
+                spot.remaining_label = f"{int(rem_sec)}s"
+                spot.car = Car(
+                    spot.rect.centerx,
+                    spot.rect.centery,
+                    car_type=car_type,
+                    color=vehicle_color(vid),
+                    angle=self._parked_angle_for_spot(spot),
+                    scale=0.95,
+                )
+
+    def _draw_lot_and_top_bar(self, surface):
+        lot_rect = pygame.Rect(0, 0, LOT_WIDTH, self.height)
+        pygame.draw.rect(surface, COLOR_GRASS, lot_rect)
+
+        # الطريقان الأفقيان وحرف الـ U على اليمين
+        pygame.draw.rect(surface, COLOR_ROAD, (50, 195, 1210, 110))
+        pygame.draw.rect(surface, COLOR_ROAD, (50, 450, 1210, 110))
+        pygame.draw.rect(surface, COLOR_ROAD, (1130, 195, 130, 365))
+
+        # خطوط المسارات
+        for lx in range(180, 1120, 75):
+            pygame.draw.line(surface, COLOR_LANE, (lx, UPPER_LANE_Y), (lx + 35, UPPER_LANE_Y), 2)
+            pygame.draw.line(surface, COLOR_LANE, (lx, LOWER_LANE_Y), (lx + 35, LOWER_LANE_Y), 2)
+
+        # علامتا المخرج (OUT) في الأعلى يساراً والمدخل (IN) في الأسفل يساراً كما في الرسم
+        pygame.draw.rect(surface, (192, 57, 43), pygame.Rect(54, 212, 50, 26), border_radius=4)
+        pygame.draw.rect(surface, (39, 174, 96), pygame.Rect(54, 518, 50, 26), border_radius=4)
+        io_font = pygame.font.SysFont(None, 20, bold=True)
+        surface.blit(io_font.render("OUT", True, COLOR_TEXT), (64, 219))
+        surface.blit(io_font.render("IN", True, COLOR_TEXT), (70, 525))
+
+        for spot in self.spots:
+            spot.draw(surface)
+
+        # شريط المعلومات العلوي
+        pygame.draw.rect(surface, (20, 24, 33), (0, 0, LOT_WIDTH, 50))
+        font = pygame.font.SysFont(None, 24)
+
+        total = len(self.spots)
+        occupied = sum(1 for s in self.spots if s.is_occupied)
+        sport_avail = sum(1 for s in self.spots if "SPORT" in s.category and not s.is_occupied)
+        suv_avail = sum(1 for s in self.spots if "SUV" in s.category and not s.is_occupied)
+        sedan_avail = sum(1 for s in self.spots if "SEDAN" in s.category and not s.is_occupied)
+
+        info = (
+            f"Sport: {sport_avail} | "
+            f"SUV: {suv_avail} | "
+            f"Sedan: {sedan_avail} | "
+            f"Occupied: {occupied}/{total}"
+        )
+        surface.blit(font.render(info, True, COLOR_TEXT), (25, 15))
+
+    def draw(self, state, sim_time=0.0):
+        surface = self.surface or pygame.display.get_surface()
+        self._sync_with_state(state)
+        self._draw_lot_and_top_bar(surface)
+
+    def update_and_draw(self, surface):
+        self._draw_lot_and_top_bar(surface)

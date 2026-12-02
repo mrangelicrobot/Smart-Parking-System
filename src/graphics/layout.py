@@ -102,3 +102,4 @@ def pixel_pos(col: int, row: int) -> Tuple[int, int]:
 def center_pixel(col: int, row: int) -> Tuple[int, int]:
     """Convert grid (col, row) to center pixel (x, y)."""
     return col * CELL_SIZE + CELL_SIZE // 2, row * CELL_SIZE + CELL_SIZE // 2
+
