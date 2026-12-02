@@ -104,10 +104,15 @@ class MovingVehicle:
             self.finished = True
 
     # ------------------------------------------------------------------
-    def draw(self, surface: pygame.Surface) -> None:
+    def draw(self, surface: pygame.Surface, light_level: float = 1.0) -> None:
         color = vehicle_color(self.vehicle_id)
         # Car sprites face "right" (nose along +x) at angle 0 — matching
         # the dataset rendering — so the rotation angle maps directly.
         draw_car(surface, self.vehicle_type,
                  int(self._position[0]), int(self._position[1]),
                  color=color, angle=self._angle, scale=0.8)
+
+        # Draw headlights at night (light_level < 0.5)
+        if light_level < 0.5:
+            from src.graphics.lighting import draw_headlights
+            draw_headlights(surface, self._position, self._angle)

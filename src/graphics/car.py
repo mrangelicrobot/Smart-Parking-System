@@ -42,9 +42,6 @@ CAR_TYPES = {
 }
 
 # Which of the 8 types belong to each parking category.
-# SPORT = every spoiler type; SUV = flat nose, no spoiler;
-# SEDAN = pointed nose, no spoiler. This keeps the traits the
-# classifier uses (spoiler / nose) perfectly aligned with the labels.
 CATEGORY_TYPES = {
     SPORT: ["SPORT", "HYBRID_SPORT_SEDAN", "HYBRID_SUV_SPORT",
             "HYBRID_SUV_CABRIO"],

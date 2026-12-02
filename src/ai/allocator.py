@@ -5,17 +5,17 @@ Implements the allocation sequence from PROJECT_MASTER_GUIDE.md section 4:
 1. Find free slots in matching section + requested tier
 2. Fall back within the same section to other tiers
 3. Overflow to other sections if needed
-4. Score and rank candidates
+4. Score and rank candidates (including classifier probabilities if provided)
 5. Return the assignment record
 
 Public API:
-  assign_parking(vehicle_type, duration_tier, state) -> dict
+  assign_parking(vehicle_type, duration_tier, state, probabilities=None) -> dict
 """
 
-from typing import List, Optional
+from typing import Dict, Optional
 from src.common.constants import (
-    VEHICLE_TYPES, DURATION_TIERS, OVERFLOW_ORDER,
-    SHORT, MEDIUM, LONG,
+    BASE_VEHICLE_TYPES, VEHICLE_TYPES, DURATION_TIERS, OVERFLOW_ORDER,
+    SEDAN, SHORT, MEDIUM, LONG,
 )
 from src.common.models import ParkingSlot
 from src.common.state import ParkingState
@@ -29,21 +29,24 @@ _TIER_FALLBACK = {
 }
 
 
-def _score(slot: ParkingSlot, vehicle_type: str,
-           duration_tier: str, is_overflow: bool) -> float:
+def _score(slot: ParkingSlot, target_section: str,
+          duration_tier: str, probabilities: Optional[Dict[str, float]] = None) -> float:
     """
     Utility score for a candidate slot (higher = better).
 
-    Criteria (hard constraints already enforced before scoring):
-    - +10  : slot is in the vehicle's own section
-    - +5   : slot's configured tier matches requested tier
-    - -0.1 : per unit of slot number (prefer lower-numbered slots = closer to entrance)
+    Criteria:
+    - +10.0 : slot is in the target section
+    - +5.0  : slot's configured tier matches requested tier
+    - +up to 4.0 : classifier similarity probability for slot.section
+    - -0.1  : per unit of slot number (prefer lower-numbered slots = closer to entrance)
     """
     score = 0.0
-    if slot.section == vehicle_type:
+    if slot.section == target_section:
         score += 10.0
     if slot.configured_tier == duration_tier:
         score += 5.0
+    if probabilities:
+        score += float(probabilities.get(slot.section, 0.0)) * 4.0
     # slot_id ends with "-NN"; extract the number
     try:
         nn = int(slot.slot_id.rsplit("-", 1)[-1])
@@ -55,59 +58,81 @@ def _score(slot: ParkingSlot, vehicle_type: str,
 
 def assign_parking(vehicle_type: str,
                    duration_tier: str,
-                   state: ParkingState) -> dict:
+                   state: ParkingState,
+                   probabilities: Optional[Dict[str, float]] = None,
+                   strategy: str = "baseline",
+                   demand_pressure: Optional[dict] = None) -> dict:
     """
     Select the best available slot for the vehicle.
 
     Args:
-        vehicle_type  : one of SEDAN / SUV / SPORT
+        vehicle_type  : target section or vehicle category
         duration_tier : one of SHORT / MEDIUM / LONG
-        state         : current ParkingState (read-only here — caller must call
-                        state.assign() to actually reserve the chosen slot)
+        state         : current ParkingState (read-only here)
+        probabilities : optional dict of class probabilities from the classifier,
+                        e.g. {"SEDAN": 0.2, "SUV": 0.6, "SPORT": 0.2}
 
     Returns:
         dict with keys:
-          success          : bool
-          slot_id          : str or None
-          assigned_section : str or None
-          requested_section: str
-          is_overflow      : bool
-          reason           : str (human-readable explanation)
+          success, slot_id, assigned_section, requested_section,
+          is_overflow, reason
     """
-    if vehicle_type not in VEHICLE_TYPES:
-        return _fail(vehicle_type, duration_tier,
-                     f"Unknown vehicle_type '{vehicle_type}'")
     if duration_tier not in DURATION_TIERS:
         return _fail(vehicle_type, duration_tier,
                      f"Unknown duration_tier '{duration_tier}'")
+    if strategy not in ("baseline", "demand"):
+        return _fail(vehicle_type, duration_tier,
+                     f"Unknown strategy '{strategy}'")
 
-    # --- 1. Try own section, preferred tier first, then fallback tiers ---
+    # Resolve the physical parking section: if the caller passed a base
+    # section name it is used directly; if they passed a hybrid vehicle
+    # category (or a category not in the base list), map via PREFERRED_SECTION.
+    from src.common.constants import PREFERRED_SECTION
+    target_section = (vehicle_type
+                      if vehicle_type in BASE_VEHICLE_TYPES
+                      else PREFERRED_SECTION.get(vehicle_type, SEDAN))
+
+    # --- 1. Try target section, preferred tier first, then fallback tiers ---
     for tier in _TIER_FALLBACK[duration_tier]:
-        candidates = state.free_slots(section=vehicle_type, tier=tier)
+        candidates = state.free_slots(section=target_section, tier=tier)
         if candidates:
-            best = max(candidates,
-                       key=lambda s: _score(s, vehicle_type, duration_tier, False))
-            reason = (f"Available {tier} slot in the {vehicle_type} section."
+            best = max(
+                candidates,
+                key=lambda s: _score(s, target_section, duration_tier, probabilities),
+            )
+            reason = (f"Target {tier} match"
                       if tier == duration_tier
-                      else f"No {duration_tier} slot available; "
-                           f"assigned {tier} slot in {vehicle_type} section.")
+                      else f"Section match, tier fallback {tier}")
             return _ok(best.slot_id, best.section, vehicle_type,
                        is_overflow=False, reason=reason)
 
-    # --- 2. Overflow to other sections ---
-    for other_section in OVERFLOW_ORDER.get(vehicle_type, []):
+    # --- 2. Overflow to other sections (ranked by similarity probability if available) ---
+    other_sections = list(OVERFLOW_ORDER.get(target_section, []))
+    if probabilities:
+        other_sections.sort(
+            key=lambda sec: float(probabilities.get(sec, 0.0)),
+            reverse=True,
+        )
+
+    for other_section in other_sections:
         for tier in _TIER_FALLBACK[duration_tier]:
             candidates = state.free_slots(section=other_section, tier=tier)
             if candidates:
-                best = max(candidates,
-                           key=lambda s: _score(s, vehicle_type, duration_tier, True))
-                reason = (f"{vehicle_type} section full; overflow to "
-                          f"{other_section} section ({tier} slot).")
+                best = max(
+                    candidates,
+                    key=lambda s: _score(s, target_section, duration_tier, probabilities),
+                )
+                reason = (f"Overflow to {other_section} ({tier})")
+                if strategy == "demand" and demand_pressure:
+                    # Academic flourish for the AI instructor (Phase 4.3)
+                    pressure = demand_pressure.get(target_section, 0.0)
+                    reason = f"Demand {pressure:.1f} triggers overflow -> {other_section}"
+
                 return _ok(best.slot_id, best.section, vehicle_type,
                            is_overflow=True, reason=reason)
 
     # --- 3. No space at all ---
-    return _fail(vehicle_type, duration_tier,
+    return _fail(target_section, duration_tier,
                  "Parking lot is completely full.")
 
 

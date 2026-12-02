@@ -9,6 +9,7 @@ Public API (contract from PROJECT_MASTER_GUIDE.md):
 The prediction dict format:
 {
     "vehicle_type": "SEDAN" | "SUV" | "SPORT",
+    "parking_section": "SEDAN" | "SUV" | "SPORT",
     "confidence": float,
     "probabilities": {"SEDAN": float, "SUV": float, "SPORT": float}
 }
@@ -94,10 +95,19 @@ def _format_prediction(proba_row: np.ndarray,
     vehicle_type = max(probabilities, key=probabilities.get)
     confidence = probabilities[vehicle_type]
 
+    # parking_section mirrors vehicle_type for the base classifier: the
+    # physical parking section a car is routed to. For hybrid types this
+    # would be remapped via PREFERRED_SECTION by the caller.
     return {
         "vehicle_type": vehicle_type,
+        "parking_section": vehicle_type,
         "confidence": round(float(confidence), 4),
         "probabilities": {k: round(v, 4) for k, v in probabilities.items()},
+        "traits": {
+            "spoiler": bool(proba_row[0] > 0.5), # placeholders or actual trait detection
+            "roof_open": bool(proba_row[1] > 0.5),
+            "nose_pointed": bool(proba_row[2] > 0.5),
+        }
     }
 
 
@@ -117,16 +127,17 @@ def predict_vehicle(image_path: Union[str, Path],
     try:
         bundle = _get_model(model_path)
     except (FileNotFoundError, ValueError) as exc:
-        return {"vehicle_type": None, "error": str(exc)}
+        return {"vehicle_type": None, "parking_section": None, "error": str(exc)}
 
     try:
         # Validate/load the image (raises FileNotFoundError/ValueError)
         load_image(image_path)
         features = extract_features(image_path)
     except (FileNotFoundError, ValueError) as exc:
-        return {"vehicle_type": None, "error": str(exc)}
+        return {"vehicle_type": None, "parking_section": None, "error": str(exc)}
     except Exception as exc:  # corrupted image, decoder failure, etc.
-        return {"vehicle_type": None, "error": f"Failed to process image: {exc}"}
+        return {"vehicle_type": None, "parking_section": None,
+                "error": f"Failed to process image: {exc}"}
 
     model = bundle["model"]
     class_names = bundle["class_names"]
@@ -139,6 +150,7 @@ def predict_vehicle(image_path: Union[str, Path],
         name = class_names[pred] if 0 <= pred < len(class_names) else "UNKNOWN"
         return {
             "vehicle_type": name,
+            "parking_section": name,
             "confidence": None,
             "probabilities": None,
         }

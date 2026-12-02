@@ -32,6 +32,11 @@ class Vehicle:
     assigned_slot_id: Optional[str] = None
     elapsed_tier: str = field(init=False)
     is_overflow: bool = False
+    # Phase 3: recognition provenance (A4) — what the classifier saw/said
+    true_type: Optional[str] = None          # ground-truth class (demo knows it)
+    recognition_confidence: float = 1.0      # classifier confidence in predicted type
+    recognition_probabilities: Optional[dict] = None  # per-class probabilities
+    car_variant: int = 0                     # which of the 8-type designs to render
 
     def __post_init__(self):
         if self.vehicle_type not in VEHICLE_TYPES:

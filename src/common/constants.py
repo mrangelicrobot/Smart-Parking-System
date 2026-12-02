@@ -15,6 +15,37 @@ SPORT = "SPORT"
 
 VEHICLE_TYPES = [SEDAN, SUV, SPORT]
 
+# Phase 3: 8-type system (adopted from teammate integration) — the 3 base
+# categories plus 5 hybrids defined by binary traits (spoiler / open roof /
+# pointed nose). BASE_VEHICLE_TYPES are the 3 physical parking sections;
+# every type (base or hybrid) maps to exactly one section.
+HYBRID_SPORT_SEDAN = "HYBRID_SPORT_SEDAN"
+HYBRID_SUV_SPORT = "HYBRID_SUV_SPORT"
+HYBRID_SEDAN_CABRIO = "HYBRID_SEDAN_CABRIO"
+HYBRID_SUV_CABRIO = "HYBRID_SUV_CABRIO"
+HYBRID_SUV_OPEN = "HYBRID_SUV_OPEN"
+
+BASE_VEHICLE_TYPES = [SEDAN, SUV, SPORT]
+HYBRID_VEHICLE_TYPES = [
+    HYBRID_SPORT_SEDAN,
+    HYBRID_SUV_SPORT,
+    HYBRID_SEDAN_CABRIO,
+    HYBRID_SUV_CABRIO,
+    HYBRID_SUV_OPEN,
+]
+
+# Preferred parking section for each vehicle type (base & hybrid)
+PREFERRED_SECTION = {
+    SEDAN: SEDAN,
+    SUV: SUV,
+    SPORT: SPORT,
+    HYBRID_SPORT_SEDAN: SEDAN,
+    HYBRID_SUV_SPORT: SPORT,
+    HYBRID_SEDAN_CABRIO: SEDAN,
+    HYBRID_SUV_CABRIO: SUV,
+    HYBRID_SUV_OPEN: SUV,
+}
+
 # Section border colors (RGB) — identifies the vehicle category
 SECTION_COLORS = {
     SEDAN: (60, 120, 255),   # Blue
